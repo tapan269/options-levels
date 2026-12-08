@@ -57,6 +57,6 @@ options-implied vol, then prints ENTER / WAIT / AVOID with reasons.
 python accumulator_screen.py MU NVDA --earnings MU=2026-12-17
 python accumulator_screen.py --csv watchlist.csv     # strips .O/.K, skips non-US, reads earnings
 ```
-Default terms are ASSUMPTIONS: tenor 63 trading days, guarantee 21, strike 90%,
+Default terms: tenor 252 trading days (12M; use --tenor 378 for 18M), guarantee 21, strike 85%,
 KO 102% on daily closes, 2x leverage. Override with --tenor --guarantee --strike --ko --leverage.
 Verdict thresholds are first guesses. On GitHub: Actions -> Accumulator screen -> Run workflow.

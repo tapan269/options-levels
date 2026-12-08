@@ -6,12 +6,12 @@ Combines three things for each ticker:
   2. Options levels from options_levels.py (walls, gamma flip, max pain, implied vol)
   3. A Monte Carlo of the accumulator itself, using implied vol from the options market
 
-Default terms (ASSUMPTIONS, override with flags; confirm against the real term sheet):
-  --tenor 63        trading days (~3 months)
-  --guarantee 21    guaranteed trading days (~1 month): shares are delivered on these days
+Default terms (Tapan's standard, 2026-12-08; 18M is --tenor 378):
+  --tenor 252       trading days (12 months)
+  --guarantee 21    guaranteed trading days (1 month): shares are delivered on these days
                     even if the note knocks out during them
   --ko 1.02         knock-out barrier as a fraction of spot, observed on daily closes
-  --strike 0.90     accumulation price as a fraction of spot
+  --strike 0.85     accumulation price as a fraction of spot
   --leverage 2      shares per day multiplier on days that close below strike
 
 The outcome Tapan wants: the note knocks out at 102% and the client still collects the full
@@ -255,7 +255,10 @@ def read_watchlist(path):
 
 def screen(sym, terms, days_opts=None, earnings=None):
     spot, rows = ol.fetch(sym, days_opts or max(45, int(terms["tenor"] * 365 / 252) + 10))
-    L = ol.compute(spot, rows)
+    # Walls / flip / max pain from near-term expiries (where hedging flows act);
+    # implied vol from the expiry closest to the tenor.
+    cutoff = (dt.date.today() + dt.timedelta(days=45)).isoformat()
+    L = ol.compute(spot, [o for o in rows if o["expiry"] <= cutoff] or rows)
     tech = technicals(fetch_bars(sym), spot)
     vol = atm_iv(rows, spot, int(terms["tenor"] * 365 / 252)) or tech.get("realized_vol20")
     sim = simulate(spot, vol, **terms)
@@ -282,10 +285,10 @@ def main():
     ap.add_argument("symbols", nargs="*")
     ap.add_argument("--csv", help="watchlist CSV with Symbol, Exchange and Next Earnings Date columns")
     ap.add_argument("--earnings", default="", help="SYM=YYYY-MM-DD,SYM=YYYY-MM-DD")
-    ap.add_argument("--tenor", type=int, default=63, help="trading days")
+    ap.add_argument("--tenor", type=int, default=252, help="trading days")
     ap.add_argument("--guarantee", type=int, default=21, help="guaranteed trading days")
     ap.add_argument("--ko", type=float, default=1.02, help="KO barrier, fraction of spot")
-    ap.add_argument("--strike", type=float, default=0.90, help="strike, fraction of spot")
+    ap.add_argument("--strike", type=float, default=0.85, help="strike, fraction of spot")
     ap.add_argument("--leverage", type=float, default=2.0)
     ap.add_argument("--dir", default="screen")
     a = ap.parse_args()
@@ -300,7 +303,7 @@ def main():
         earn = {**cearn, **earn}
     if skipped:
         print("Skipped (no US-listed options on Alpaca): " + ", ".join(skipped) + "\n")
-    print(f"Terms (ASSUMED unless set): {terms}\n")
+    print(f"Terms: {terms}\n")
     results = []
     for sym in syms:
         try:
