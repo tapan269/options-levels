@@ -14,7 +14,7 @@ Usage:
 
 Each run writes levels/<TICKER>.json. The next run compares against it and prints
 ALERT lines when: price is near a level, price crossed the gamma flip, or a wall moved.
-Exit code 2 if any alert fired (handy for cron / GitHub Actions notifications).
+Exit code 1 if a ticker failed, 2 if any alert fired (handy for cron / GitHub Actions notifications).
 
 What it computes (all from open interest = positions still open at last close):
     call_wall      strike above spot with the most call OI       -> resistance
@@ -51,7 +51,8 @@ def _get(session, url, params):
 def fetch(symbol: str, days: int):
     import requests
 
-    key, secret = os.environ.get("APCA_API_KEY_ID"), os.environ.get("APCA_API_SECRET_KEY")
+    key = (os.environ.get("APCA_API_KEY_ID") or "").strip()
+    secret = (os.environ.get("APCA_API_SECRET_KEY") or "").strip()
     if not key or not secret:
         sys.exit("Set APCA_API_KEY_ID and APCA_API_SECRET_KEY")
     trading = os.environ.get("APCA_TRADING_URL", "https://paper-api.alpaca.markets").rstrip("/")
@@ -268,7 +269,7 @@ def main():
     ap.add_argument("--dir", default="levels", help="folder for <TICKER>.json outputs")
     a = ap.parse_args()
     os.makedirs(a.dir, exist_ok=True)
-    fired = False
+    fired = failed = False
     for sym in [x.upper() for x in a.symbols]:
         try:
             spot, rows = fetch(sym, a.days)
@@ -278,6 +279,7 @@ def main():
             L = compute(spot, rows)
         except Exception as e:  # keep going with the other tickers
             print(f"{sym}: failed: {e}\n")
+            failed = True
             continue
         path = os.path.join(a.dir, f"{sym}.json")
         prev = json.load(open(path)) if os.path.exists(path) else None
@@ -290,7 +292,7 @@ def main():
         with open(path, "w") as f:
             json.dump(L, f, indent=2)
         print()
-    sys.exit(2 if fired else 0)
+    sys.exit(1 if failed else 2 if fired else 0)
 
 
 if __name__ == "__main__":
