@@ -127,16 +127,20 @@ def atm_iv(rows, spot, target_days):
 
 
 # ---------------------------------------------------------------- simulation
-def simulate(spot, vol, tenor, guarantee, ko, strike, leverage, drift=0.0, paths=20000, seed=7):
+def simulate(spot, vol, tenor, guarantee, ko, strike, leverage, drift=0.0, paths=20000, seed=7, vol_near=None):
     """GBM daily closes. Returns probabilities and P&L per unit of daily notional.
 
-    ASSUMPTIONS: lognormal moves at implied vol (no jumps, no vol smile), zero drift by default,
+    ASSUMPTIONS: lognormal moves at implied vol (1-month IV in the guaranteed period, tenor IV after) (no jumps, no vol smile), zero drift by default,
     KO checked on closes, KO day itself delivers no shares unless inside the guaranteed period.
     """
     rng = np.random.default_rng(seed)
     dtau = 1 / 252
     z = rng.standard_normal((paths, tenor))
-    logp = np.cumsum((drift - 0.5 * vol * vol) * dtau + vol * math.sqrt(dtau) * z, axis=1)
+    # Near-term implied vol for the guaranteed period, tenor implied vol after it
+    v = np.full(tenor, vol)
+    if vol_near:
+        v[:guarantee] = vol_near
+    logp = np.cumsum((drift - 0.5 * v * v) * dtau + v * math.sqrt(dtau) * z, axis=1)
     S = spot * np.exp(logp)                                  # paths x days
     K, B = strike * spot, ko * spot
 
@@ -261,9 +265,10 @@ def screen(sym, terms, days_opts=None, earnings=None):
     L = ol.compute(spot, [o for o in rows if o["expiry"] <= cutoff] or rows)
     tech = technicals(fetch_bars(sym), spot)
     vol = atm_iv(rows, spot, int(terms["tenor"] * 365 / 252)) or tech.get("realized_vol20")
-    sim = simulate(spot, vol, **terms)
+    vol_near = atm_iv(rows, spot, int(terms["guarantee"] * 365 / 252)) or vol
+    sim = simulate(spot, vol, vol_near=vol_near, **terms)
     v, good, bad = verdict(spot, terms, L, tech, sim, earnings)
-    return {"symbol": sym, "spot": spot, "verdict": v, "vol_used": round(vol, 4),
+    return {"symbol": sym, "spot": spot, "verdict": v, "vol_used": round(vol, 4), "vol_near": round(vol_near, 4),
             "strike_price": round(terms["strike"] * spot, 2), "ko_price": round(terms["ko"] * spot, 2),
             "terms": terms, "earnings": earnings, "for": good, "against": bad, "simulation": sim,
             "technicals": tech, "options_levels": L}
@@ -272,7 +277,7 @@ def screen(sym, terms, days_opts=None, earnings=None):
 def report(r):
     s = r["simulation"]
     out = [f"{r['symbol']}: {r['verdict']}  spot ${r['spot']:.2f}, strike ${r['strike_price']}, "
-           f"KO ${r['ko_price']}, vol {r['vol_used']:.0%}",
+           f"KO ${r['ko_price']}, vol 1M {r['vol_near']:.0%} / tenor {r['vol_used']:.0%}",
            f"  KO within guarantee {s['p_ko_in_guarantee']:.0%}, after guarantee {s['p_ko_after_guarantee']:.0%}, "
            f"by tenor {s['p_ko_by_tenor']:.0%}; below strike during guarantee {s['p_below_strike_in_guarantee']:.0%}",
            f"  avg P&L per share delivered {s['exp_pnl_pct']:+.1f}% of spot (5th pct {s['pnl_p5_pct']:+.1f}%)"]
@@ -320,7 +325,7 @@ def main():
     for r in sorted(results, key=lambda r: (order[r["verdict"]], -r["simulation"]["p_ko_by_tenor"])):
         s = r["simulation"]
         print(f"  {r['verdict']:5} {r['symbol']:6} KO by tenor {s['p_ko_by_tenor']:.0%}, "
-              f"below strike in guarantee {s['p_below_strike_in_guarantee']:.0%}, vol {r['vol_used']:.0%}")
+              f"below strike in guarantee {s['p_below_strike_in_guarantee']:.0%}, vol 1M {r['vol_near']:.0%} / tenor {r['vol_used']:.0%}")
 
 
 if __name__ == "__main__":
