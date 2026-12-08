@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Accumulator entry screen: should we strike an accumulator on these names at today's spot?
+
+Combines three things for each ticker:
+  1. Technicals from daily bars (trend, RSI, ATR, recent range)
+  2. Options levels from options_levels.py (walls, gamma flip, max pain, implied vol)
+  3. A Monte Carlo of the accumulator itself, using implied vol from the options market
+
+Default terms (ASSUMPTIONS, override with flags; confirm against the real term sheet):
+  --tenor 63        trading days (~3 months)
+  --guarantee 21    guaranteed trading days (~1 month): shares are delivered on these days
+                    even if the note knocks out during them
+  --ko 1.02         knock-out barrier as a fraction of spot, observed on daily closes
+  --strike 0.90     accumulation price as a fraction of spot
+  --leverage 2      shares per day multiplier on days that close below strike
+
+The outcome Tapan wants: the note knocks out at 102% and the client still collects the full
+guaranteed period, without the price falling below strike (where leverage doubles the buying
+at an above-market price). So the screen rewards:
+  - a high chance of knocking out within the tenor
+  - a low chance of closing below strike during the guaranteed period
+  - support (put wall, gamma flip, moving averages) between strike and spot
+  - no heavy resistance (call wall, big call OI) between spot and the KO level
+  - a trend that is not falling and not overbought
+
+Usage:
+  python accumulator_screen.py MU NVDA AMD
+  python accumulator_screen.py MU --tenor 126 --guarantee 42 --strike 0.88
+
+Output: a verdict per name (ENTER / WAIT / AVOID) with reasons, plus screen/<TICKER>.json.
+The thresholds in `verdict()` are first guesses, not calibrated. This is a screening aid,
+not investment advice.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import sys
+
+import numpy as np
+
+import options_levels as ol
+
+
+# ---------------------------------------------------------------- data
+def fetch_bars(symbol: str, days: int = 400):
+    import requests
+
+    s = requests.Session()
+    s.headers.update({"APCA-API-KEY-ID": os.environ["APCA_API_KEY_ID"],
+                      "APCA-API-SECRET-KEY": os.environ["APCA_API_SECRET_KEY"]})
+    start = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    bars, token = [], None
+    while True:
+        p = {"timeframe": "1Day", "start": start, "feed": "iex", "adjustment": "all", "limit": 10000}
+        if token:
+            p["page_token"] = token
+        j = ol._get(s, f"{ol.DATA_URL}/v2/stocks/{symbol}/bars", p)
+        bars += j.get("bars") or []
+        token = j.get("next_page_token")
+        if not token:
+            break
+    return [{"h": float(b["h"]), "l": float(b["l"]), "c": float(b["c"])} for b in bars]
+
+
+# ---------------------------------------------------------------- technicals
+def sma(x, n):
+    return sum(x[-n:]) / n if len(x) >= n else None
+
+
+def rsi(c, n=14):
+    if len(c) <= n:
+        return None
+    gains = losses = 0.0
+    for i in range(1, n + 1):
+        d = c[i] - c[i - 1]
+        gains += max(d, 0); losses += max(-d, 0)
+    ag, al = gains / n, losses / n
+    for i in range(n + 1, len(c)):  # Wilder smoothing
+        d = c[i] - c[i - 1]
+        ag = (ag * (n - 1) + max(d, 0)) / n
+        al = (al * (n - 1) + max(-d, 0)) / n
+    return 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+
+
+def atr(bars, n=14):
+    if len(bars) <= n:
+        return None
+    trs = [max(b["h"] - b["l"], abs(b["h"] - p["c"]), abs(b["l"] - p["c"])) for p, b in zip(bars, bars[1:])]
+    return sum(trs[-n:]) / n
+
+
+def technicals(bars, spot):
+    c = [b["c"] for b in bars]
+    t = {
+        "sma20": sma(c, 20), "sma50": sma(c, 50), "sma200": sma(c, 200),
+        "rsi14": rsi(c), "atr14": atr(bars),
+        "high20": max(b["h"] for b in bars[-20:]) if len(bars) >= 20 else None,
+        "low20": min(b["l"] for b in bars[-20:]) if len(bars) >= 20 else None,
+    }
+    if len(c) >= 21:
+        r = np.diff(np.log(c[-21:]))
+        t["realized_vol20"] = float(r.std(ddof=1) * math.sqrt(252))
+    t["atr_pct"] = t["atr14"] / spot if t["atr14"] else None
+    up = [k for k in ("sma20", "sma50", "sma200") if t[k] and spot > t[k]]
+    t["trend"] = {3: "up", 2: "mostly up", 1: "mostly down", 0: "down"}[len(up)] if t["sma200"] else "unknown"
+    return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in t.items()}
+
+
+# ---------------------------------------------------------------- options inputs
+def atm_iv(rows, spot, target_days):
+    """Implied vol at the money for the expiry closest to target_days out."""
+    today = dt.date.today()
+    exps = sorted({o["expiry"] for o in rows})
+    if not exps:
+        return None
+    e = min(exps, key=lambda x: abs((dt.date.fromisoformat(x) - today).days - target_days))
+    cands = [o for o in rows if o["expiry"] == e and o["iv"]]
+    if not cands:
+        return None
+    k = min({o["strike"] for o in cands}, key=lambda x: abs(x - spot))
+    ivs = [o["iv"] for o in cands if o["strike"] == k]
+    return sum(ivs) / len(ivs)
+
+
+# ---------------------------------------------------------------- simulation
+def simulate(spot, vol, tenor, guarantee, ko, strike, leverage, drift=0.0, paths=20000, seed=7):
+    """GBM daily closes. Returns probabilities and P&L per unit of daily notional.
+
+    ASSUMPTIONS: lognormal moves at implied vol (no jumps, no vol smile), zero drift by default,
+    KO checked on closes, KO day itself delivers no shares unless inside the guaranteed period.
+    """
+    rng = np.random.default_rng(seed)
+    dtau = 1 / 252
+    z = rng.standard_normal((paths, tenor))
+    logp = np.cumsum((drift - 0.5 * vol * vol) * dtau + vol * math.sqrt(dtau) * z, axis=1)
+    S = spot * np.exp(logp)                                  # paths x days
+    K, B = strike * spot, ko * spot
+
+    hit = S >= B
+    ko_day = np.where(hit.any(axis=1), hit.argmax(axis=1) + 1, tenor + 1)  # 1-based, tenor+1 = never
+    day = np.arange(1, tenor + 1)
+    alive = (day[None, :] < ko_day[:, None]) | (day[None, :] <= guarantee)  # deliver while alive or guaranteed
+    qty = np.where(S < K, leverage, 1.0) * alive
+    pnl = ((S - K) * qty).sum(axis=1) / spot                # in units of (1 share/day x spot)
+    shares = qty.sum(axis=1)
+
+    below_g = (S[:, :guarantee] < K).any(axis=1)
+    return {
+        "p_ko_in_guarantee": float((ko_day <= guarantee).mean()),
+        "p_ko_after_guarantee": float(((ko_day > guarantee) & (ko_day <= tenor)).mean()),
+        "p_ko_by_tenor": float((ko_day <= tenor).mean()),
+        "p_below_strike_in_guarantee": float(below_g.mean()),
+        "p_below_strike_any_time_alive": float(((S < K) & alive).any(axis=1).mean()),
+        "median_ko_day": float(np.median(ko_day[ko_day <= tenor])) if (ko_day <= tenor).any() else None,
+        "exp_shares_days": float(shares.mean()),
+        "exp_pnl_pct": float(pnl.mean() / max(shares.mean(), 1) * 100),   # per share delivered, % of spot
+        "pnl_p5_pct": float(np.percentile(pnl / np.maximum(shares, 1), 5) * 100),
+    }
+
+
+# ---------------------------------------------------------------- verdict
+def verdict(spot, terms, L, tech, sim, earnings=None):
+    K, B = terms["strike"] * spot, terms["ko"] * spot
+    good, bad = [], []
+    earn_in_g = False
+    if earnings:
+        bdays = np.busday_count(dt.date.today(), dt.date.fromisoformat(earnings))
+        if 0 <= bdays <= terms["guarantee"]:
+            earn_in_g = True
+            bad.append(f"earnings {earnings} fall inside the guaranteed period (gap risk below strike)")
+        elif 0 <= bdays <= terms["tenor"]:
+            bad.append(f"earnings {earnings} fall inside the tenor")
+
+    # Resistance between spot and KO makes the knock-out harder
+    cw = L.get("call_wall", {}) or {}
+    if cw.get("strike") and spot < cw["strike"] <= B:
+        bad.append(f"call wall ${cw['strike']:g} sits between spot and the KO level ${B:.2f}")
+    heavy_calls = [t for t in L["top_oi_strikes"] if spot < t["strike"] <= B and t["call_oi"] > t["put_oi"]]
+    if heavy_calls:
+        bad.append("heavy call OI before KO at " + ", ".join(f"${t['strike']:g}" for t in heavy_calls))
+    mp = [e["max_pain"] for e in L["near_expiries"][:2] if e["max_pain"]]
+    if mp and all(m >= B for m in mp):
+        good.append(f"near-term max pain ({', '.join(f'${m:g}' for m in mp)}) is at or above the KO level")
+
+    # Support between strike and spot protects the guaranteed period
+    pw = L.get("put_wall", {}) or {}
+    if pw.get("strike") and K <= pw["strike"] < spot:
+        good.append(f"put wall ${pw['strike']:g} is support above the strike ${K:.2f}")
+    elif pw.get("strike") and pw["strike"] < K:
+        bad.append(f"put wall ${pw['strike']:g} is below the strike, so little options support above it")
+    flip = L.get("gamma_flip")
+    if flip:
+        (good if spot > flip else bad).append(
+            f"price is {'above' if spot > flip else 'below'} the gamma flip ${flip} "
+            f"({'moves damped' if spot > flip else 'moves amplified'})")
+
+    # Technicals
+    if tech["trend"] in ("up", "mostly up"):
+        good.append(f"trend {tech['trend']} (price above most of 20/50/200-day averages)")
+    elif tech["trend"] in ("down", "mostly down"):
+        bad.append(f"trend {tech['trend']} (price below most of 20/50/200-day averages)")
+    if tech["rsi14"] is not None:
+        if tech["rsi14"] >= 70:
+            bad.append(f"RSI {tech['rsi14']:.0f} is overbought, pullback risk into the guaranteed period")
+        elif tech["rsi14"] <= 30:
+            bad.append(f"RSI {tech['rsi14']:.0f} is oversold, momentum still down")
+    if tech.get("high20") and tech["high20"] >= B:
+        good.append(f"price traded at ${tech['high20']:.2f} in the last 20 days, above the KO level")
+
+    # Simulation thresholds (FIRST GUESSES, tune with Tapan)
+    pk, pb = sim["p_ko_by_tenor"], sim["p_below_strike_in_guarantee"]
+    if pb > 0.20:
+        bad.append(f"{pb:.0%} chance of closing below strike during the guaranteed period")
+    if pk < 0.5:
+        bad.append(f"only {pk:.0%} chance of knocking out within the tenor")
+
+    if pb > 0.40 or tech["trend"] == "down" or earn_in_g:
+        v = "AVOID"
+    elif pk >= 0.6 and pb <= 0.20 and len(good) > len(bad):
+        v = "ENTER"
+    else:
+        v = "WAIT"
+    return v, good, bad
+
+
+# ---------------------------------------------------------------- main
+US_EXCHANGES = {"NASDAQ", "NYSE", "NYSE ARCA", "NYSEARCA", "AMEX", "NYSE AMERICAN", "BATS", "CBOE BZX"}
+
+
+def read_watchlist(path):
+    """Symbols like AMD.O / BABA.K -> AMD / BABA; non-US listings, indices and FX are skipped."""
+    import csv
+    syms, earn, skipped = [], {}, []
+    with open(path, encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            raw, exch = (row.get("Symbol") or "").strip(), (row.get("Exchange") or "").strip().upper()
+            if not raw:
+                continue
+            sym = raw.split(".")[0].upper()
+            if exch not in US_EXCHANGES or sym in ("VIX",) or "/" in raw:
+                skipped.append(f"{raw} ({exch})")
+                continue
+            syms.append(sym)
+            d = (row.get("Next Earnings Date") or "").strip()
+            try:
+                earn[sym] = dt.datetime.strptime(d, "%b %d, %Y").date().isoformat()
+            except ValueError:
+                pass
+    return syms, earn, skipped
+
+
+def screen(sym, terms, days_opts=None, earnings=None):
+    spot, rows = ol.fetch(sym, days_opts or max(45, int(terms["tenor"] * 365 / 252) + 10))
+    L = ol.compute(spot, rows)
+    tech = technicals(fetch_bars(sym), spot)
+    vol = atm_iv(rows, spot, int(terms["tenor"] * 365 / 252)) or tech.get("realized_vol20")
+    sim = simulate(spot, vol, **terms)
+    v, good, bad = verdict(spot, terms, L, tech, sim, earnings)
+    return {"symbol": sym, "spot": spot, "verdict": v, "vol_used": round(vol, 4),
+            "strike_price": round(terms["strike"] * spot, 2), "ko_price": round(terms["ko"] * spot, 2),
+            "terms": terms, "earnings": earnings, "for": good, "against": bad, "simulation": sim,
+            "technicals": tech, "options_levels": L}
+
+
+def report(r):
+    s = r["simulation"]
+    out = [f"{r['symbol']}: {r['verdict']}  spot ${r['spot']:.2f}, strike ${r['strike_price']}, "
+           f"KO ${r['ko_price']}, vol {r['vol_used']:.0%}",
+           f"  KO within guarantee {s['p_ko_in_guarantee']:.0%}, after guarantee {s['p_ko_after_guarantee']:.0%}, "
+           f"by tenor {s['p_ko_by_tenor']:.0%}; below strike during guarantee {s['p_below_strike_in_guarantee']:.0%}",
+           f"  avg P&L per share delivered {s['exp_pnl_pct']:+.1f}% of spot (5th pct {s['pnl_p5_pct']:+.1f}%)"]
+    out += [f"  + {g}" for g in r["for"]] + [f"  - {b}" for b in r["against"]]
+    return "\n".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Accumulator entry screen")
+    ap.add_argument("symbols", nargs="*")
+    ap.add_argument("--csv", help="watchlist CSV with Symbol, Exchange and Next Earnings Date columns")
+    ap.add_argument("--earnings", default="", help="SYM=YYYY-MM-DD,SYM=YYYY-MM-DD")
+    ap.add_argument("--tenor", type=int, default=63, help="trading days")
+    ap.add_argument("--guarantee", type=int, default=21, help="guaranteed trading days")
+    ap.add_argument("--ko", type=float, default=1.02, help="KO barrier, fraction of spot")
+    ap.add_argument("--strike", type=float, default=0.90, help="strike, fraction of spot")
+    ap.add_argument("--leverage", type=float, default=2.0)
+    ap.add_argument("--dir", default="screen")
+    a = ap.parse_args()
+    terms = dict(tenor=a.tenor, guarantee=a.guarantee, ko=a.ko, strike=a.strike, leverage=a.leverage)
+    os.makedirs(a.dir, exist_ok=True)
+    syms = [x.upper() for x in a.symbols]
+    earn = dict(kv.split("=") for kv in a.earnings.split(",") if "=" in kv)
+    skipped = []
+    if a.csv:
+        csyms, cearn, skipped = read_watchlist(a.csv)
+        syms += [x for x in csyms if x not in syms]
+        earn = {**cearn, **earn}
+    if skipped:
+        print("Skipped (no US-listed options on Alpaca): " + ", ".join(skipped) + "\n")
+    print(f"Terms (ASSUMED unless set): {terms}\n")
+    results = []
+    for sym in syms:
+        try:
+            r = screen(sym, terms, earnings=earn.get(sym))
+            results.append(r)
+        except Exception as e:
+            print(f"{sym}: failed: {e}\n")
+            continue
+        print(report(r) + "\n")
+        with open(os.path.join(a.dir, f"{sym}.json"), "w") as f:
+            json.dump(r, f, indent=2, default=str)
+    order = {"ENTER": 0, "WAIT": 1, "AVOID": 2}
+    print("SUMMARY")
+    for r in sorted(results, key=lambda r: (order[r["verdict"]], -r["simulation"]["p_ko_by_tenor"])):
+        s = r["simulation"]
+        print(f"  {r['verdict']:5} {r['symbol']:6} KO by tenor {s['p_ko_by_tenor']:.0%}, "
+              f"below strike in guarantee {s['p_below_strike_in_guarantee']:.0%}, vol {r['vol_used']:.0%}")
+
+
+if __name__ == "__main__":
+    main()

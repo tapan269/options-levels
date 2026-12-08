@@ -1,0 +1,32 @@
+name: Accumulator screen
+on:
+  workflow_dispatch:
+    inputs:
+      symbols: { description: "Tickers, space separated", required: true }
+      earnings: { description: "SYM=YYYY-MM-DD,... (optional)", default: "" }
+      args: { description: "Term overrides, e.g. --tenor 63 --guarantee 21 --strike 0.90 --ko 1.02 --leverage 2", default: "" }
+jobs:
+  screen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Screen
+        env:
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          SYMBOLS: ${{ inputs.symbols }}
+          EARNINGS: ${{ inputs.earnings }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          python accumulator_screen.py $SYMBOLS --earnings "$EARNINGS" $ARGS | tee screen.txt
+          { echo '```'; cat screen.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Results are kept as a run artifact, not committed, because the repo is public.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screen
+          path: |
+            screen.txt
+            screen/

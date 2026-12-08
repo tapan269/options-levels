@@ -46,3 +46,17 @@ jobs:
 - On the free `indicative` feed, IV and quotes are delayed/approximate.
   Contracts with no IV are left out of the gamma math (count in `missing_iv_contracts`).
 - Not yet run against live Alpaca. Field names follow Alpaca's documented API.
+
+## Accumulator entry screen
+`accumulator_screen.py` judges whether to strike an accumulator at today's spot so that
+it knocks out at 102% while the client still gets the guaranteed-period deliveries.
+It combines technicals, the options levels above, and a Monte Carlo of the note at
+options-implied vol, then prints ENTER / WAIT / AVOID with reasons.
+
+```
+python accumulator_screen.py MU NVDA --earnings MU=2026-12-17
+python accumulator_screen.py --csv watchlist.csv     # strips .O/.K, skips non-US, reads earnings
+```
+Default terms are ASSUMPTIONS: tenor 63 trading days, guarantee 21, strike 90%,
+KO 102% on daily closes, 2x leverage. Override with --tenor --guarantee --strike --ko --leverage.
+Verdict thresholds are first guesses. On GitHub: Actions -> Accumulator screen -> Run workflow.
