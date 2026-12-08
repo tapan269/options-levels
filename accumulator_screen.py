@@ -274,7 +274,7 @@ def screen(sym, terms, days_opts=None, earnings=None):
             "technicals": tech, "options_levels": L}
 
 
-def report(r):
+def report(r, detail=False):
     s = r["simulation"]
     out = [f"{r['symbol']}: {r['verdict']}  spot ${r['spot']:.2f}, strike ${r['strike_price']}, "
            f"KO ${r['ko_price']}, vol 1M {r['vol_near']:.0%} / tenor {r['vol_used']:.0%}",
@@ -282,6 +282,19 @@ def report(r):
            f"by tenor {s['p_ko_by_tenor']:.0%}; below strike during guarantee {s['p_below_strike_in_guarantee']:.0%}",
            f"  avg P&L per share delivered {s['exp_pnl_pct']:+.1f}% of spot (5th pct {s['pnl_p5_pct']:+.1f}%)"]
     out += [f"  + {g}" for g in r["for"]] + [f"  - {b}" for b in r["against"]]
+    if detail:
+        t, L = r["technicals"], r["options_levels"]
+        f = lambda x, d=2: "n/a" if x is None else f"{x:.{d}f}"
+        out.append(f"  tech: SMA20 {f(t['sma20'])}, SMA50 {f(t['sma50'])}, SMA200 {f(t['sma200'])}, "
+                   f"RSI {f(t['rsi14'], 0)}, ATR {f((t['atr_pct'] or 0) * 100, 1)}%, "
+                   f"20d range {f(t['low20'])}-{f(t['high20'])}, realized vol {f((t.get('realized_vol20') or 0) * 100, 0)}%")
+        out.append(f"  options: call wall {L['call_wall']}, put wall {L['put_wall']}, flip {L['gamma_flip']}, "
+                   f"{L['regime']}, P/C OI {L['put_call_oi_ratio']}, OI date {L['oi_date']}")
+        out.append("  top OI (strike call/put): " + ", ".join(
+            f"{x['strike']:g} {x['call_oi']:,}/{x['put_oi']:,}" for x in L["top_oi_strikes"]))
+        out.append("  expiries (max pain, exp. move): " + ", ".join(
+            f"{e['expiry']} {e['max_pain']:g} ±{e['expected_move']}" for e in L["near_expiries"]))
+        out.append(f"  sim: median KO day {s['median_ko_day']}, exp. delivery days {s['exp_shares_days']:.0f}")
     return "\n".join(out)
 
 
@@ -296,6 +309,7 @@ def main():
     ap.add_argument("--strike", type=float, default=0.85, help="strike, fraction of spot")
     ap.add_argument("--leverage", type=float, default=2.0)
     ap.add_argument("--dir", default="screen")
+    ap.add_argument("--detail", action="store_true", help="print technicals and options levels per name")
     a = ap.parse_args()
     terms = dict(tenor=a.tenor, guarantee=a.guarantee, ko=a.ko, strike=a.strike, leverage=a.leverage)
     os.makedirs(a.dir, exist_ok=True)
@@ -317,7 +331,7 @@ def main():
         except Exception as e:
             print(f"{sym}: failed: {e}\n")
             continue
-        print(report(r) + "\n")
+        print(report(r, a.detail) + "\n")
         with open(os.path.join(a.dir, f"{sym}.json"), "w") as f:
             json.dump(r, f, indent=2, default=str)
     order = {"ENTER": 0, "WAIT": 1, "AVOID": 2}
