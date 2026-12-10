@@ -57,6 +57,11 @@ options-implied vol, then prints ENTER / WAIT / AVOID with reasons.
 python accumulator_screen.py MU NVDA --earnings MU=2026-12-17
 python accumulator_screen.py --csv watchlist.csv     # strips .O/.K, skips non-US, reads earnings
 ```
-Default terms: tenor 252 trading days (12M; use --tenor 378 for 18M), guarantee 21, strike 85%,
+Default terms: tenor 252 trading days (12M; use --tenor 378 for 18M), guarantee 21 (a KO inside it ends the trade and the client gets the full guaranteed period's shares), strike 85%,
 KO 102% on daily closes, 2x leverage. Override with --tenor --guarantee --strike --ko --leverage.
 Verdict thresholds are first guesses. On GitHub: Actions -> Accumulator screen -> Run workflow.
+
+## KO check
+`ko_check.py LMT=622.33 RCL=327.09 --start 2026-12-08` replays daily closes since the trade
+date: KO at 102% ends the trade (inside the guaranteed period the client still gets the full
+period's shares), closes below strike accumulate at 2x. On GitHub: Actions -> KO check.

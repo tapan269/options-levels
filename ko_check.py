@@ -6,8 +6,8 @@ Usage:
   python ko_check.py LMT=622.33 --start 2026-12-08 --ko 1.02 --strike 0.85 --guarantee 21 --leverage 2
 
 For each trade it prints every daily close since the start date, as % of entry, and flags:
-  KO      close at or above the KO barrier (the note knocks out; shares for the rest of the
-          guaranteed period are still delivered if the term sheet has a guarantee)
+  KO      close at or above the KO barrier: the trade ends. If inside the guaranteed period,
+          the client receives the full guaranteed period's shares (remaining days at 1x, at strike)
   <K      close below strike (that day accumulates at leverage)
 and a running tally of shares (in daily units) and mark-to-market P&L vs strike.
 The start date's own close counts as day 0 (trade date, no observation).
@@ -42,27 +42,28 @@ def main():
             if b["d"] == start:
                 print(f"  {b['d']}  close {b['c']:.2f} ({b['c'] / spot - 1:+.2%})  trade date")
                 continue
+            if ko_day is not None:
+                break  # trade has ended
             n += 1
-            alive = ko_day is None or n <= a.guarantee
-            flags = []
-            if b["c"] >= B:
-                flags.append("KO")
-                if ko_day is None:
-                    ko_day = n
-            if b["c"] < K:
-                flags.append("<K")
-            if alive:
-                q = a.leverage if b["c"] < K else 1.0
-                shares += q
-                pnl += (b["c"] - K) * q
             gp = "GP" if n <= a.guarantee else "  "
-            print(f"  {b['d']}  day {n:2} {gp}  close {b['c']:.2f} ({b['c'] / spot - 1:+.2%})  {' '.join(flags)}")
-        hi = max((b["c"] for b in bars if b["d"] > start), default=None)
-        status = (f"knocked out on day {ko_day}" + (" (inside guaranteed period, deliveries continue to day "
-                  f"{a.guarantee})" if ko_day <= a.guarantee else "")) if ko_day else "not knocked out"
+            line = f"  {b['d']}  day {n:2} {gp}  close {b['c']:.2f} ({b['c'] / spot - 1:+.2%})"
+            if b["c"] >= B:
+                ko_day = n
+                rest = a.guarantee - (n - 1) if n <= a.guarantee else 0
+                shares += rest
+                pnl += rest * (b["c"] - K)
+                print(line + "  KO" + (f": trade ends, remaining {rest} guaranteed days' shares delivered" if rest else ": trade ends"))
+                continue
+            q = a.leverage if b["c"] < K else 1.0
+            shares += q
+            pnl += (b["c"] - K) * q
+            print(line + ("  <K" if b["c"] < K else ""))
+        hi = max((b["c"] for b in bars if b["d"] > start), default=None)  # includes post-KO closes
+        status = (f"knocked out on day {ko_day}" + (f" inside the guaranteed period: client gets the full "
+                  f"{a.guarantee} days' shares, trade over" if ko_day <= a.guarantee else ", trade over")) if ko_day else "still live"
         print(f"  -> {status}; highest close {hi:.2f} ({hi / spot - 1:+.2%})" if hi else f"  -> {status}")
         if shares:
-            print(f"  -> delivered {shares:g} daily units so far, avg P&L vs strike {pnl / shares / spot:+.2%} of entry")
+            print(f"  -> delivered {shares:g} daily units, avg P&L vs strike {pnl / shares / spot:+.2%} of entry")
         print()
 
 

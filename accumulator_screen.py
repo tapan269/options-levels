@@ -8,8 +8,8 @@ Combines three things for each ticker:
 
 Default terms (Tapan's standard, 2026-12-08; 18M is --tenor 378):
   --tenor 252       trading days (12 months)
-  --guarantee 21    guaranteed trading days (1 month): shares are delivered on these days
-                    even if the note knocks out during them
+  --guarantee 21    guaranteed trading days (1 month): a KO inside it ends the trade and the
+                    client still receives the full guaranteed period's shares
   --ko 1.02         knock-out barrier as a fraction of spot, observed on daily closes
   --strike 0.85     accumulation price as a fraction of spot
   --leverage 2      shares per day multiplier on days that close below strike
@@ -135,7 +135,8 @@ def simulate(spot, vol, tenor, guarantee, ko, strike, leverage, drift=0.0, paths
     """GBM daily closes. Returns probabilities and P&L per unit of daily notional.
 
     ASSUMPTIONS: lognormal moves at implied vol (1-month IV in the guaranteed period, tenor IV after) (no jumps, no vol smile), zero drift by default,
-    KO checked on closes, KO day itself delivers no shares unless inside the guaranteed period.
+    KO checked on closes. A KO inside the guaranteed period ends the trade and the client gets the
+    full guaranteed period's shares (remaining days at 1x, at strike). After it, KO just ends the trade.
     """
     rng = np.random.default_rng(seed)
     dtau = 1 / 252
@@ -151,21 +152,32 @@ def simulate(spot, vol, tenor, guarantee, ko, strike, leverage, drift=0.0, paths
     hit = S >= B
     ko_day = np.where(hit.any(axis=1), hit.argmax(axis=1) + 1, tenor + 1)  # 1-based, tenor+1 = never
     day = np.arange(1, tenor + 1)
-    alive = (day[None, :] < ko_day[:, None]) | (day[None, :] <= guarantee)  # deliver while alive or guaranteed
-    qty = np.where(S < K, leverage, 1.0) * alive
-    pnl = ((S - K) * qty).sum(axis=1) / spot                # in units of (1 share/day x spot)
+    # Normal accumulation on days before KO (KO day itself accumulates nothing)
+    before = day[None, :] < ko_day[:, None]
+    qty = np.where(S < K, leverage, 1.0) * before
     shares = qty.sum(axis=1)
+    pnl = ((S - K) * qty).sum(axis=1)
+    # KO inside the guaranteed period: the trade ends, and the client receives the rest of the
+    # guaranteed period's shares (1x, no leverage) at strike, valued at the KO-day close.
+    ko_in_g = ko_day <= guarantee
+    rest = np.where(ko_in_g, guarantee - (ko_day - 1), 0)
+    S_ko = S[np.arange(paths), np.minimum(ko_day, tenor) - 1]
+    shares = shares + rest
+    pnl = (pnl + rest * (S_ko - K)) / spot              # in units of (1 share/day x spot)
 
-    below_g = (S[:, :guarantee] < K).any(axis=1)
+    # Below-strike risk only counts while the trade is still alive (before any KO)
+    gmask = before[:, :guarantee]
+    below_g = ((S[:, :guarantee] < K) & gmask).any(axis=1)
     return {
         "p_ko_in_guarantee": float((ko_day <= guarantee).mean()),
         "p_ko_after_guarantee": float(((ko_day > guarantee) & (ko_day <= tenor)).mean()),
         "p_ko_by_tenor": float((ko_day <= tenor).mean()),
         "p_below_strike_in_guarantee": float(below_g.mean()),
-        "p_below_strike_any_time_alive": float(((S < K) & alive).any(axis=1).mean()),
+        "p_below_strike_any_time_alive": float(((S < K) & before).any(axis=1).mean()),
         "median_ko_day": float(np.median(ko_day[ko_day <= tenor])) if (ko_day <= tenor).any() else None,
         "exp_shares_days": float(shares.mean()),
         "exp_pnl_pct": float(pnl.mean() / max(shares.mean(), 1) * 100),   # per share delivered, % of spot
+        "pnl_median_pct": float(np.median(pnl / np.maximum(shares, 1)) * 100),
         "pnl_p5_pct": float(np.percentile(pnl / np.maximum(shares, 1), 5) * 100),
     }
 
@@ -179,7 +191,7 @@ def verdict(spot, terms, L, tech, sim, earnings=None):
         bdays = np.busday_count(dt.date.today(), dt.date.fromisoformat(earnings))
         if 0 <= bdays <= terms["guarantee"]:
             earn_in_g = True
-            bad.append(f"earnings {earnings} fall inside the guaranteed period (gap risk below strike)")
+            bad.append(f"earnings {earnings} fall inside the guaranteed period (gap risk below strike if not yet KO'd)")
         elif 0 <= bdays <= terms["tenor"]:
             bad.append(f"earnings {earnings} fall inside the tenor")
 
@@ -284,7 +296,7 @@ def report(r, detail=False):
            f"KO ${r['ko_price']}, vol 1M {r['vol_near']:.0%} / tenor {r['vol_used']:.0%}",
            f"  KO within guarantee {s['p_ko_in_guarantee']:.0%}, after guarantee {s['p_ko_after_guarantee']:.0%}, "
            f"by tenor {s['p_ko_by_tenor']:.0%}; below strike during guarantee {s['p_below_strike_in_guarantee']:.0%}",
-           f"  avg P&L per share delivered {s['exp_pnl_pct']:+.1f}% of spot (5th pct {s['pnl_p5_pct']:+.1f}%)"]
+           f"  P&L per share delivered: median {s['pnl_median_pct']:+.1f}%, avg {s['exp_pnl_pct']:+.1f}%, 5th pct {s['pnl_p5_pct']:+.1f}% of spot"]
     out += [f"  + {g}" for g in r["for"]] + [f"  - {b}" for b in r["against"]]
     if detail:
         t, L = r["technicals"], r["options_levels"]
