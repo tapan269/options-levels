@@ -46,7 +46,7 @@ import options_levels as ol
 
 
 # ---------------------------------------------------------------- data
-def fetch_bars(symbol: str, days: int = 400):
+def fetch_bars(symbol: str, days: int = 400, with_dates: bool = False):
     import requests
 
     s = requests.Session()
@@ -63,7 +63,11 @@ def fetch_bars(symbol: str, days: int = 400):
         token = j.get("next_page_token")
         if not token:
             break
-    return [{"h": float(b["h"]), "l": float(b["l"]), "c": float(b["c"])} for b in bars]
+    out = [{"h": float(b["h"]), "l": float(b["l"]), "c": float(b["c"])} for b in bars]
+    if with_dates:
+        for o, b in zip(out, bars):
+            o["d"] = dt.date.fromisoformat(b["t"][:10])
+    return out
 
 
 # ---------------------------------------------------------------- technicals

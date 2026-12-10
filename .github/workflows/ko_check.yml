@@ -1,0 +1,25 @@
+name: KO check
+on:
+  workflow_dispatch:
+    inputs:
+      trades: { description: "SYM=entry SYM=entry ...", required: true }
+      start: { description: "Trade date YYYY-MM-DD", required: true }
+      args: { description: "Overrides, e.g. --ko 1.02 --strike 0.85 --guarantee 21", default: "" }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Check
+        env:
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          TRADES: ${{ inputs.trades }}
+          START: ${{ inputs.start }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          python ko_check.py $TRADES --start "$START" $ARGS | tee check.txt
+          { echo '```'; cat check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
