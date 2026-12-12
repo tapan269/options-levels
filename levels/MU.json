@@ -1,89 +1,88 @@
 {
-  "as_of_utc": "2026-12-11T07:01+00:00",
-  "oi_date": "2026-12-09",
-  "spot": 707.84,
+  "as_of_utc": "2026-12-12T06:59+00:00",
+  "oi_date": "2026-12-10",
+  "spot": 759.9,
   "expiries_used": [
-    "2026-12-11",
+    "2026-12-14",
     "2027-01-22"
   ],
   "put_wall": {
-    "strike": 400.0,
-    "put_oi": 36290
+    "strike": 600.0,
+    "put_oi": 22200
   },
   "call_wall": {
     "strike": 900.0,
-    "call_oi": 47167
+    "call_oi": 41164
   },
-  "gamma_flip": 708.93,
-  "net_gex_per_1pct_usd": -1211713,
-  "regime": "negative gamma (moves amplified)",
+  "gamma_flip": 687.37,
+  "net_gex_per_1pct_usd": 200308020,
+  "regime": "positive gamma (moves damped)",
   "top_oi_strikes": [
     {
-      "strike": 900.0,
-      "call_oi": 47167,
-      "put_oi": 9583
+      "strike": 800.0,
+      "call_oi": 34005,
+      "put_oi": 18337
     },
     {
-      "strike": 800.0,
-      "call_oi": 37618,
-      "put_oi": 18646
+      "strike": 900.0,
+      "call_oi": 41164,
+      "put_oi": 9567
     },
     {
       "strike": 1000.0,
-      "call_oi": 37725,
-      "put_oi": 9568
+      "call_oi": 36788,
+      "put_oi": 9439
     },
     {
       "strike": 700.0,
-      "call_oi": 24151,
-      "put_oi": 19416
-    },
-    {
-      "strike": 400.0,
-      "call_oi": 3302,
-      "put_oi": 36290
+      "call_oi": 21446,
+      "put_oi": 18091
     },
     {
       "strike": 600.0,
-      "call_oi": 10820,
-      "put_oi": 24271
-    }
-  ],
-  "put_call_oi_ratio": 0.88,
-  "near_expiries": [
-    {
-      "expiry": "2026-12-11",
-      "max_pain": 685.0,
-      "call_oi": 116502,
-      "put_oi": 111464,
-      "expected_move": 34.31
+      "call_oi": 9886,
+      "put_oi": 22200
     },
     {
+      "strike": 500.0,
+      "call_oi": 7730,
+      "put_oi": 19324
+    }
+  ],
+  "put_call_oi_ratio": 0.87,
+  "near_expiries": [
+    {
       "expiry": "2026-12-14",
-      "max_pain": 700.0,
-      "call_oi": 16900,
-      "put_oi": 12556,
-      "expected_move": 49.65
+      "max_pain": 717.5,
+      "call_oi": 26599,
+      "put_oi": 19172,
+      "expected_move": 32.34
     },
     {
       "expiry": "2026-12-16",
-      "max_pain": 715.0,
-      "call_oi": 12514,
-      "put_oi": 8384,
-      "expected_move": 64.31
+      "max_pain": 720.0,
+      "call_oi": 16835,
+      "put_oi": 11332,
+      "expected_move": 53.94
     },
     {
       "expiry": "2026-12-18",
       "max_pain": 710.0,
-      "call_oi": 372256,
-      "put_oi": 356210,
-      "expected_move": 97.5
+      "call_oi": 376744,
+      "put_oi": 362569,
+      "expected_move": 87.78
+    },
+    {
+      "expiry": "2026-12-21",
+      "max_pain": 670.0,
+      "call_oi": 4103,
+      "put_oi": 3152,
+      "expected_move": 95.13
     }
   ],
-  "missing_iv_contracts": 1655,
+  "missing_iv_contracts": 1312,
   "alerts": [
-    "ALERT MU: price $707.84 within 1.5% of gamma flip $708.93",
-    "ALERT MU: price $707.84 within 1.5% of max pain 2026-12-14 $700",
-    "ALERT MU: price crossed below gamma flip $708.93 (was $733.2)"
+    "ALERT MU: price crossed above gamma flip $687.37 (was $707.84)",
+    "ALERT MU: put wall moved $400 -> $600"
   ]
 }
