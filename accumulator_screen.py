@@ -324,6 +324,7 @@ def main():
     ap.add_argument("--ko", type=float, default=1.02, help="KO barrier, fraction of spot")
     ap.add_argument("--strike", type=float, default=0.85, help="strike, fraction of spot")
     ap.add_argument("--leverage", type=float, default=2.0)
+    ap.add_argument("--strikes", default="", help="per-name strikes, SYM=0.7841,SYM=0.8223 (fraction or %%)")
     ap.add_argument("--dir", default="screen")
     ap.add_argument("--detail", action="store_true", help="print technicals and options levels per name")
     a = ap.parse_args()
@@ -331,6 +332,12 @@ def main():
     os.makedirs(a.dir, exist_ok=True)
     syms = [x.upper() for x in a.symbols]
     earn = dict(kv.split("=") for kv in a.earnings.split(",") if "=" in kv)
+    strikes = {}
+    for kv in a.strikes.split(","):
+        if "=" in kv:
+            k, v = kv.split("=")
+            v = float(v.rstrip("%"))
+            strikes[k.upper()] = v / 100 if v > 2 else v
     skipped = []
     if a.csv:
         csyms, cearn, skipped = read_watchlist(a.csv)
@@ -342,7 +349,10 @@ def main():
     results = []
     for sym in syms:
         try:
-            r = screen(sym, terms, earnings=earn.get(sym))
+            t = dict(terms)
+            if sym in strikes:
+                t["strike"] = strikes[sym]
+            r = screen(sym, t, earnings=earn.get(sym))
             results.append(r)
         except Exception as e:
             print(f"{sym}: failed: {e}\n")
@@ -354,7 +364,7 @@ def main():
     print("SUMMARY")
     for r in sorted(results, key=lambda r: (order[r["verdict"]], -r["simulation"]["p_ko_by_tenor"])):
         s = r["simulation"]
-        print(f"  {r['verdict']:5} {r['symbol']:6} KO by tenor {s['p_ko_by_tenor']:.0%}, "
+        print(f"  {r['verdict']:5} {r['symbol']:6} strike {r['terms']['strike']:.2%}, KO by tenor {s['p_ko_by_tenor']:.0%}, "
               f"below strike in guarantee {s['p_below_strike_in_guarantee']:.0%}, vol 1M {r['vol_near']:.0%} / tenor {r['vol_used']:.0%}")
 
 
