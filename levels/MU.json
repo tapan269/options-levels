@@ -1,7 +1,7 @@
 {
-  "as_of_utc": "2026-12-15T11:15+00:00",
+  "as_of_utc": "2026-12-16T06:55+00:00",
   "oi_date": "2026-12-11",
-  "spot": 750.68,
+  "spot": 747.02,
   "expiries_used": [
     "2026-12-16",
     "2027-01-29"
@@ -14,8 +14,8 @@
     "strike": 900.0,
     "call_oi": 39936
   },
-  "gamma_flip": 648.44,
-  "net_gex_per_1pct_usd": 145513546,
+  "gamma_flip": 671.42,
+  "net_gex_per_1pct_usd": 173544971,
   "regime": "positive gamma (moves damped)",
   "top_oi_strikes": [
     {
@@ -56,32 +56,30 @@
       "max_pain": 720.0,
       "call_oi": 21467,
       "put_oi": 14765,
-      "expected_move": 45.91
+      "expected_move": 27.77
     },
     {
       "expiry": "2026-12-18",
       "max_pain": 710.0,
       "call_oi": 381276,
       "put_oi": 394998,
-      "expected_move": 78.33
+      "expected_move": 70.78
     },
     {
       "expiry": "2026-12-21",
       "max_pain": 675.0,
       "call_oi": 5305,
       "put_oi": 3800,
-      "expected_move": 87.37
+      "expected_move": 76.8
     },
     {
       "expiry": "2026-12-23",
       "max_pain": 732.5,
       "call_oi": 3119,
       "put_oi": 6935,
-      "expected_move": 94.73
+      "expected_move": 86.2
     }
   ],
-  "missing_iv_contracts": 1426,
-  "alerts": [
-    "ALERT MU: put wall moved $600 -> $420"
-  ]
+  "missing_iv_contracts": 1654,
+  "alerts": []
 }
